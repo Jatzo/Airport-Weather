@@ -1,11 +1,10 @@
-"""The command line: read the code, fetch, parse, print."""
+"""The command line: read the code, get the report, print it."""
 
 import argparse
 import sys
 
-from airport_weather.describe import describe_report
-from airport_weather.fetch import WeatherError, fetch_metar
-from airport_weather.parse import parse_metar
+from airport_weather.fetch import WeatherError
+from airport_weather.report import get_report
 
 
 def main(argv=None):
@@ -16,19 +15,14 @@ def main(argv=None):
     parser.add_argument("icao", help="four-letter airport code, for example EGLL")
     args = parser.parse_args(argv)
 
-    code = args.icao.upper()
-
-    # Check before any request, so a typo never costs a network call.
-    if len(code) != 4 or not code.isalpha():
-        print(f"'{args.icao}' is not an airport code. Use four letters, for example EGLL.", file=sys.stderr)
-        return 1
-
     try:
-        data = fetch_metar(code)
+        report = get_report(args.icao)
     except WeatherError as error:
         print(error, file=sys.stderr)
         return 1
 
-    weather = parse_metar(data)
-    print(describe_report(weather))
+    # Some airport names contain letters a Windows console or file cannot show.
+    # Those letters print as "?" instead of raising an error.
+    sys.stdout.reconfigure(errors="replace")
+    print(report)
     return 0

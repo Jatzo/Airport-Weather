@@ -21,11 +21,17 @@ def load_report(name):
 class FakeResponse:
     """Stands in for the object requests.get returns."""
 
-    def __init__(self, text):
+    def __init__(self, text, status_code=200):
         self.text = text
+        self.status_code = status_code
+        self.ok = status_code < 400
 
     def json(self):
         return json.loads(self.text)
+
+
+def answer_with(monkeypatch, response):
+    monkeypatch.setattr(fetch.requests, "get", lambda *args, **kwargs: response)
 
 
 # parse.py
@@ -85,22 +91,74 @@ def test_cloud_layers_keep_their_order_and_height():
     ]
 
 
+@pytest.mark.parametrize(
+    "key, field",
+    [
+        ("temp", "temperature_c"),
+        ("dewp", "dew_point_c"),
+        ("wdir", "wind_direction"),
+        ("wspd", "wind_speed_kt"),
+        ("visib", "visibility_miles"),
+    ],
+)
+@pytest.mark.parametrize("how", ["null", "left out"])
+def test_a_blank_reading_becomes_none_instead_of_crashing(key, field, how):
+    # The service leaves a key out when it has no value, so both shapes matter.
+    report = load_report("egll")
+    if how == "null":
+        report[key] = None
+    else:
+        del report[key]
+
+    weather = parse_metar(report)
+
+    assert getattr(weather, field) is None
+
+
+def test_a_missing_cloud_list_becomes_none():
+    report = load_report("egll")
+    del report["clouds"]
+
+    assert parse_metar(report).clouds is None
+
+
 # fetch.py
 
 
 def test_a_report_is_returned_when_the_service_answers(monkeypatch):
-    answer = FakeResponse(json.dumps([{"icaoId": "EGLL"}]))
-    monkeypatch.setattr(fetch.requests, "get", lambda *args, **kwargs: answer)
+    answer_with(monkeypatch, FakeResponse(json.dumps([{"icaoId": "EGLL"}])))
 
     assert fetch_metar("EGLL") == {"icaoId": "EGLL"}
 
 
-def test_an_empty_answer_means_no_report_is_available(monkeypatch):
-    answer = FakeResponse("")
-    monkeypatch.setattr(fetch.requests, "get", lambda *args, **kwargs: answer)
+def test_a_204_answer_means_no_report_is_available(monkeypatch):
+    answer_with(monkeypatch, FakeResponse("", 204))
 
     with pytest.raises(WeatherError, match="No weather report found for XXXX"):
         fetch_metar("XXXX")
+
+
+@pytest.mark.parametrize("body", ["", "  \n", "[]"])
+def test_a_blank_or_empty_answer_means_no_report_is_available(monkeypatch, body):
+    answer_with(monkeypatch, FakeResponse(body))
+
+    with pytest.raises(WeatherError, match="No weather report found"):
+        fetch_metar("EGLL")
+
+
+@pytest.mark.parametrize("status, body", [(429, "Too many requests"), (503, "<html>down</html>"), (500, "")])
+def test_an_error_status_gives_a_friendly_error(monkeypatch, status, body):
+    answer_with(monkeypatch, FakeResponse(body, status))
+
+    with pytest.raises(WeatherError, match=f"status {status}"):
+        fetch_metar("EGLL")
+
+
+def test_an_answer_that_is_not_json_gives_a_friendly_error(monkeypatch):
+    answer_with(monkeypatch, FakeResponse("<html>maintenance</html>"))
+
+    with pytest.raises(WeatherError, match="unreadable"):
+        fetch_metar("EGLL")
 
 
 def test_no_network_gives_a_friendly_error(monkeypatch):
@@ -122,4 +180,14 @@ def test_a_timeout_is_not_mistaken_for_no_network(monkeypatch):
     monkeypatch.setattr(fetch.requests, "get", too_slow)
 
     with pytest.raises(WeatherError, match="too long"):
+        fetch_metar("EGLL")
+
+
+def test_any_other_request_problem_gives_a_friendly_error(monkeypatch):
+    def too_many_redirects(*args, **kwargs):
+        raise requests.TooManyRedirects()
+
+    monkeypatch.setattr(fetch.requests, "get", too_many_redirects)
+
+    with pytest.raises(WeatherError, match="request to the weather service failed"):
         fetch_metar("EGLL")

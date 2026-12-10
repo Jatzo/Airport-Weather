@@ -49,7 +49,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-**You should see:** `(.venv)` at the start of your prompt after the second command. After the last command, pytest runs. If your `tests` folder is empty, it says `no tests ran`. In this finished repo it says `25 passed`.
+**You should see:** `(.venv)` at the start of your prompt after the second command. After the last command, pytest runs. If your `tests` folder is empty, it says `no tests ran`. In this finished repo it says `69 passed`.
 
 **Why:** a virtual environment keeps this project's packages separate from everything else on your computer, so nothing you install here can break another project. Running pytest before there is anything to test proves the tools are installed.
 
@@ -110,7 +110,7 @@ class Weather:
 
 Parsing is also the place to deal with the odd shapes from step 2. For example, `parse_metar` turns the visibility `"10+"` into the number `10` plus a flag saying it is a minimum. A variable wind keeps the word `"VRB"` as its direction, and the wind code checks for it later.
 
-This version assumes the service sends every reading. Automatic stations sometimes leave one out, and then the tool would stop with an error. Handling that is a good next exercise.
+Automatic stations sometimes leave a reading out. The service either sends `null` or leaves the key out, so `parse_metar` reads each value with `.get`, and a missing reading becomes `None`. The next step words those as "not reported".
 
 ## Step 4: Turn the values into plain English
 
@@ -129,6 +129,7 @@ python -c "from airport_weather.fetch import fetch_metar; from airport_weather.p
 - **Wind:** the direction in degrees becomes a compass name. Each of the 16 names covers 22.5 degrees, and the `% 16` makes 360 degrees come back round to north. A speed of 0 is "Wind calm." whatever the direction says. `"VRB"` becomes "Wind variable at 2 knots."
 - **Visibility:** miles are multiplied by 1.609 to get kilometres. At 5 km or more the answer is a whole number. Below that, one decimal place is kept, because that is where visibility starts to matter. A value that came with a plus gets "or more", so `"10+"` becomes "Visibility 16 km or more." An American `10SM` report gives 16 km and a European `9999` report gives 10 km, because the service sends different figures for each.
 - **Cloud:** one sentence per layer, lowest first. FEW, SCT, BKN and OVC become "Few clouds", "Scattered cloud", "Broken cloud" and "Overcast". An empty list means the sky is clear, so it becomes "Clear skies."
+- **Anything missing:** "Wind not reported.", "Visibility not reported." and so on. The tool says it does not know, rather than guessing.
 
 ## Step 5: Take the airport code from the command line
 
@@ -149,11 +150,13 @@ python -m airport_weather kbos
 python -m airport_weather -h
 ```
 
-The code is changed to upper case, so `kbos` and `KBOS` are the same. `airport_weather/__main__.py` is what makes `python -m airport_weather` work: Python runs that file when you ask for a package by name.
+The tool changes the code to upper case, so `kbos` and `KBOS` are the same. `airport_weather/__main__.py` is what makes `python -m airport_weather` work: Python runs that file when you ask for a package by name.
+
+In the finished repo, `cli.py` hands the code to one function in `airport_weather/report.py`, which runs the three steps for it. Step 6 explains why.
 
 ## Step 6: Handle errors
 
-**Goal:** when one of the four common things goes wrong, print one friendly line and stop, with no traceback.
+**Goal:** when something goes wrong, print one friendly line and stop, with no traceback.
 
 **Run** each of these:
 
@@ -180,7 +183,7 @@ echo $LASTEXITCODE
 
 It prints `1`.
 
-**Why:** there are four things that can go wrong, and each has its own message:
+**Why:** there are five things that can go wrong, and each has its own message:
 
 | Problem | What you see |
 |---|---|
@@ -188,8 +191,11 @@ It prints `1`.
 | The service has no report | `No weather report found for XXXX. Check the code, or try a larger airport.` |
 | No internet | `Could not reach the weather service. Check your internet connection.` |
 | The service is too slow | `The weather service took too long to answer. Try again in a minute.` |
+| The service is down, or sends an error page | `The weather service had a problem (status 503). Try again later.` |
 
-The code is checked first, before any request, so a typo never costs a network call. The other three come from `fetch.py`, which raises one error type, `WeatherError`, with the message already written. `cli.py` catches it, prints the message and returns 1.
+All five go through `airport_weather/report.py`. Its one function takes the code exactly as typed, changes it to upper case and checks it is four letters before any request, so a typo never costs a network call. Then it runs `fetch_metar`, `parse_metar` and `describe_report` and hands back the finished text. Every failure leaves it as one error type, `WeatherError`, with the message already written. `cli.py` catches it, prints the message and returns 1, and knows nothing else about what can go wrong.
+
+The other four messages come from `fetch.py`, which raises the same error type. The last case is also handled in `report.py`: if a report arrives in a shape the code does not expect, the function turns the surprise into a `WeatherError` that reads `The weather service sent a report this tool cannot read.` The service is not ours, so we cannot promise what it sends.
 
 In `fetch.py` the timeout is caught before the connection error. A connection timeout counts as both, so in the wrong order it would be reported as "no internet".
 
@@ -205,12 +211,12 @@ To see the no-internet message yourself, turn your wifi off and run the tool aga
 pytest
 ```
 
-**You should see** `25 passed`.
+**You should see** `69 passed`.
 
 **Why:** a test that needs the internet fails when your wifi does, and the weather changes every hour, so it could never check for an exact answer. Instead the tests use **fixtures**: saved copies of real responses in `tests/fixtures/`.
 
 - `test_parse.py` checks that the right values come out of a response, and that each fetch problem gives the right message. It replaces `requests.get` with a stand-in, so no request is sent.
-- `test_describe.py` checks the wording for wind, temperature, visibility and cloud, and the command line.
+- `test_describe.py` checks the wording for wind, temperature, visibility and cloud, then `report.py` (the code check and every failure) and the command line.
 
 The fixtures are real responses, one per case:
 
